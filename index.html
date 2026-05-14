@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>旅行清算アプリ（シンプル＋スキャン補正＋支払い名）</title>
+  <style>
+    body { font-family: sans-serif; padding: 20px; }
+    h2 { margin-top: 30px; }
+    input, button, select { padding: 8px; margin: 5px 0; }
+    .box { border: 1px solid #ccc; padding: 15px; margin-bottom: 20px; border-radius: 8px; }
+    ul { padding-left: 20px; }
+    img { border: 1px solid #ccc; border-radius: 4px; margin-top: 5px; }
+  </style>
+</head>
+<body>
+
+<h1>旅行清算アプリ</h1>
+
+<div class="box">
+  <h2>旅行を選択</h2>
+  <input id="tripName" placeholder="旅行名">
+  <button onclick="createTrip()">旅行を作成</button>
+  <select id="tripSelect" onchange="selectTrip()"></select>
+</div>
+
+<div class="box">
+  <h2>メンバー追加</h2>
+  <input id="memberName" placeholder="名前">
+  <button onclick="addMember()">追加</button>
+  <ul id="memberList"></ul>
+</div>
+
+<div class="box">
+  <h2>支払い追加</h2>
+
+  <!-- 支払い名 -->
+  <input id="paymentName" placeholder="支払い名（例：昼ごはん）">
+
+  <select id="payer"></select>
+  <input id="amount" type="number" placeholder="金額">
+  <input id="receipt" type="file" accept="image/*" capture="camera">
+
+  <button onclick="addPayment()">登録</button>
+  <ul id="paymentList"></ul>
+</div>
+
+<div class="box">
+  <h2>精算結果</h2>
+  <button onclick="calculate()">計算する</button>
+  <pre id="result"></pre>
+</div>
+
+<script>
+let trips = JSON.parse(localStorage.getItem("trips") || "{}");
+let currentTripId = localStorage.getItem("currentTripId") || null;
+
+function saveTrips() {
+  localStorage.setItem("trips", JSON.stringify(trips));
+  localStorage.setItem("currentTripId", currentTripId);
+}
+
+function createTrip() {
+  const name = document.getElementById("tripName").value;
+  if (!name) return;
+
+  const id = "trip_" + Date.now();
+  trips[id] = { name, members: [], payments: [] };
+
+  currentTripId = id;
+  saveTrips();
+  renderTripList();
+  loadTrip();
+}
+
+function renderTripList() {
+  const select = document.getElementById("tripSelect");
+  select.innerHTML = Object.keys(trips)
+    .map(id => `<option value="${id}" ${id === currentTripId ? "selected" : ""}>${trips[id].name}</option>`)
+    .join("");
+}
+
+function selectTrip() {
+  currentTripId = document.getElementById("tripSelect").value;
+  saveTrips();
+  loadTrip();
+}
+
+function addMember() {
+  const name = document.getElementById("memberName").value;
+  if (!name || !currentTripId) return;
+
+  trips[currentTripId].members.push(name);
+  saveTrips();
+  loadTrip();
+}
+
+function addPayment() {
+  const name = document.getElementById("paymentName").value;
+  const payer = document.getElementById("payer").value;
+  const amount = Number(document.getElementById("amount").value);
+  const file = document.getElementById("receipt").files[0];
+
+  if (!payer || !amount || !currentTripId) return;
+
+  const trip = trips[currentTripId];
+
+  // 画像なし
+  if (!file) {
+    trip.payments.push({ name, payer, amount, image: null });
+    saveTrips();
+    loadTrip();
+    return;
+  }
+
+  // 画像あり → スキャン風補正
+  const reader = new FileReader();
+  reader.onload = function(e) {
+    const img = new Image();
+    img.onload = function() {
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d");
+
+      canvas.width = img.width;
+      canvas.height = img.height;
+
+      // スキャン風フィルタ
+      ctx.filter = "grayscale(1) contrast(1.4) brightness(1.1)";
+      ctx.drawImage(img, 0, 0);
+
+      const scanned = canvas.toDataURL("image/jpeg", 0.9);
+
+      trip.payments.push({ name, payer, amount, image: scanned });
+      saveTrips();
+      loadTrip();
+    };
+    img.src = e.target.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+function loadTrip() {
+  if (!currentTripId) return;
+
+  const trip = trips[currentTripId];
+
+  document.getElementById("memberList").innerHTML =
+    trip.members.map(m => `<li>${m}</li>`).join("");
+
+  document.getElementById("payer").innerHTML =
+    trip.members.map(m => `<option>${m}</option>`).join("");
+
+  document.getElementById("paymentList").innerHTML =
+    trip.payments.map(p => `
+      <li>
+        ${p.name ? `<strong>${p.name}</strong><br>` : ""}
+        ${p.payer} が ${p.amount}円
+        ${p.image ? `<br><img src="${p.image}" style="width:80px;" onclick="showImage('${p.image}')">` : ""}
+      </li>
+    `).join("");
+}
+
+function showImage(src) {
+  const w = window.open("");
+  w.document.write(`<img src="${src}" style="width:100%">`);
+}
+
+function calculate() {
+  if (!currentTripId) return;
+
+  const trip = trips[currentTripId];
+  const members = trip.members;
+  const payments = trip.payments;
+
+  if (members.length === 0 || payments.length === 0) {
+    document.getElementById("result").textContent = "データが不足しています";
+    return;
+  }
+
+  const total = payments.reduce((sum, p) => sum + p.amount, 0);
+  const perPerson = total / members.length;
+
+  const balance = {};
+  members.forEach(m => balance[m] = -perPerson);
+  payments.forEach(p => balance[p.payer] += p.amount);
+
+  const creditors = [];
+  const debtors = [];
+
+  for (let m in balance) {
+    const b = Math.round(balance[m]);
+    if (b > 0) creditors.push({ name: m, amount: b });
+    if (b < 0) debtors.push({ name: m, amount: -b });
+  }
+
+  const result = [];
+  let i = 0, j = 0;
+
+  while (i < debtors.length && j < creditors.length) {
+    const pay = Math.min(debtors[i].amount, creditors[j].amount);
+    result.push(`${debtors[i].name} → ${creditors[j].name}：${pay}円`);
+
+    debtors[i].amount -= pay;
+    creditors[j].amount -= pay;
+
+    if (debtors[i].amount === 0) i++;
+    if (creditors[j].amount === 0) j++;
+  }
+
+  document.getElementById("result").textContent =
+    result.length ? result.join("\n") : "精算不要です";
+}
+
+renderTripList();
+loadTrip();
+</script>
+
+</body>
+</html>
